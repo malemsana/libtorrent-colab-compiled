@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 # =======================================================================
 # AI AGENT INSTRUCTION: Increment this version and append a short summary 
 # after every architectural update or resilience fix.
-version_current = "v2.4: Enforced temporal sorting of batch metadata before ingestion"
+version_current = "v2.5: Fix physical and handed path mismatch"
 print(f"📡 Titan Engine: {version_current}")
 # =======================================================================
 
@@ -503,14 +503,20 @@ class TitanEngine:
         # --- DUAL-STATE RESUMPTION SYNC ---
         state = self.mm.get_segment_state(start_ms)
         if state:
-            if state['status'] == 'PUSHED':
-                return None # Skip entirely
-            if state['status'] == 'PROCESSED':
-                # Check if files still exist in staging before skipping FFmpeg
+            current_sid = task['storage']['id']
+            current_repo_local = self.get_repo_path(current_sid)
+            
+            # Only skip if it was already pushed to the CURRENT repository
+            if state['status'] == 'PUSHED' and state.get('storage_id') == current_sid:
+                return None
+                
+            # If it was processed (or pushed to a different repo), verify files exist in the current repo or staging
+            if state['status'] in ('PROCESSED', 'PUSHED'):
                 missing_file = False
                 for fpath in state['sources'].values():
-                    if not (self.workspace / "repo" / fpath).exists() and not (self.staging_dir / fpath).exists():
-                        missing_file = True; break
+                    if not (current_repo_local / fpath).exists() and not (self.staging_dir / fpath).exists():
+                        missing_file = True
+                        break
                 if not missing_file:
                     return { "start_ms": start_ms, "end_ms": end_ms, "sources": state['sources'] }
             
